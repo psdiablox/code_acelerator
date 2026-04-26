@@ -1,0 +1,19 @@
+.env
+*.local
+
+# Test results
+playwright/test-results/
+playwright/playwright-report/
+playwright/screenshots/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp
+
+# Logs
+*.log

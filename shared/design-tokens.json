@@ -1,0 +1,61 @@
+{
+  "_comment": "Populate with your design system tokens when UI design is defined.",
+  "colors": {
+    "primary": "",
+    "secondary": "",
+    "background": "",
+    "surface": "",
+    "error": "",
+    "warning": "",
+    "success": "",
+    "text": {
+      "primary": "",
+      "secondary": "",
+      "disabled": ""
+    }
+  },
+  "typography": {
+    "fontFamily": "",
+    "fontSize": {
+      "xs": "",
+      "sm": "",
+      "md": "",
+      "lg": "",
+      "xl": "",
+      "2xl": ""
+    },
+    "fontWeight": {
+      "regular": 400,
+      "medium": 500,
+      "semibold": 600,
+      "bold": 700
+    },
+    "lineHeight": {
+      "tight": 1.2,
+      "normal": 1.5,
+      "relaxed": 1.75
+    }
+  },
+  "spacing": {
+    "unit": 4,
+    "scale": [0, 4, 8, 12, 16, 24, 32, 48, 64, 96]
+  },
+  "borderRadius": {
+    "sm": "",
+    "md": "",
+    "lg": "",
+    "full": "9999px"
+  },
+  "shadows": {
+    "sm": "",
+    "md": "",
+    "lg": ""
+  },
+  "breakpoints": {
+    "sm": "640px",
+    "md": "768px",
+    "lg": "1024px",
+    "xl": "1280px",
+    "2xl": "1536px"
+  }
+}

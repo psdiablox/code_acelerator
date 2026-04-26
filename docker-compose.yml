@@ -1,0 +1,188 @@
+name: acelerator
+
+services:
+
+  # ─── Reverse Proxy ──────────────────────────────────────────────────────────
+  # Dashboard: http://localhost:8080
+  # NOTE: DOCKER_API_VERSION=1.41 required — this host daemon reports API 1.54
+  # but Traefik's Docker client defaults to 1.24 which the daemon rejects.
+  traefik:
+    image: traefik:v3.2
+    container_name: acelerator-traefik
+    restart: unless-stopped
+    environment:
+      DOCKER_API_VERSION: "1.41"
+    command:
+      - --api.dashboard=true
+      - --api.insecure=true
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --entrypoints.web.address=:80
+      - --log.level=INFO
+      - --accesslog=true
+      - --metrics.prometheus=true
+      - --metrics.prometheus.addEntryPointsLabels=true
+      - --metrics.prometheus.addServicesLabels=true
+    ports:
+      - "80:80"
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/dynamic:/etc/traefik/dynamic:ro
+    networks:
+      - acelerator
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.traefik-dashboard.rule=Host(`traefik.localhost`)
+      - traefik.http.routers.traefik-dashboard.service=api@internal
+
+  # ─── Database ───────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: acelerator-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-acelerator}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-acelerator}
+      POSTGRES_DB: ${POSTGRES_DB:-acelerator}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - acelerator
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-acelerator}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── Cache ──────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: acelerator-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    networks:
+      - acelerator
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── Metrics Storage ─────────────────────────────────────────────────────────
+  # UI: http://localhost:8428/vmui/
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:latest
+    container_name: acelerator-victoriametrics
+    restart: unless-stopped
+    command:
+      - -storageDataPath=/storage
+      - -retentionPeriod=3
+      - -httpListenAddr=:8428
+      - -promscrape.config=/etc/victoriametrics/scrape.yml
+    ports:
+      - "8428:8428"
+    volumes:
+      - victoriametrics_data:/storage
+      - ./victoria/scrape.yml:/etc/victoriametrics/scrape.yml:ro
+    networks:
+      - acelerator
+
+  # ─── Log Storage ─────────────────────────────────────────────────────────────
+  # UI: http://localhost:9428/select/vmui/
+  # Loki push endpoint: POST /insert/loki/api/v1/push  (confirmed working)
+  # Query endpoint:     GET  /select/logsql/query?query=...
+  victoria-logs:
+    image: victoriametrics/victoria-logs:latest
+    container_name: acelerator-victoria-logs
+    restart: unless-stopped
+    command:
+      - -storageDataPath=/vlogs
+      - -retentionPeriod=7d
+      - -httpListenAddr=:9428
+    ports:
+      - "9428:9428"
+    volumes:
+      - victoria_logs_data:/vlogs
+    networks:
+      - acelerator
+
+  # ─── Log Collector ───────────────────────────────────────────────────────────
+  # Reads all Docker container logs via socket → enriches → ships to VictoriaLogs.
+  # Key: endpoint must be "http://victoria-logs:9428/insert" so Vector appends
+  # "/loki/api/v1/push" to form the correct path "/insert/loki/api/v1/push".
+  vector:
+    image: timberio/vector:latest-alpine
+    container_name: acelerator-vector
+    restart: unless-stopped
+    user: root
+    volumes:
+      - ./vector/vector.toml:/etc/vector/vector.toml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - acelerator
+    depends_on:
+      - victoria-logs
+    command: ["--config", "/etc/vector/vector.toml"]
+
+  # ─── LLM Traces ──────────────────────────────────────────────────────────────
+  # UI: http://localhost:3001  (register on first use)
+  langfuse:
+    image: langfuse/langfuse:2
+    container_name: acelerator-langfuse
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-acelerator}:${POSTGRES_PASSWORD:-acelerator}@postgres:5432/langfuse
+      NEXTAUTH_URL: http://localhost:3001
+      NEXTAUTH_SECRET: ${LANGFUSE_SECRET:-super-secret-nextauth-key-minimum-32c}
+      SALT: ${LANGFUSE_SALT:-super-secret-salt-key-minimum-32ch}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000001}
+      TELEMETRY_ENABLED: "false"
+    ports:
+      - "3001:3000"
+    networks:
+      - acelerator
+
+  # ─── E2E Test Runner ─────────────────────────────────────────────────────────
+  # Usage: make test
+  # Only starts when --profile testing is passed.
+  # Playwright image version MUST match @playwright/test version in package.json.
+  # Currently pinned to: 1.59.1
+  playwright:
+    build:
+      context: ./playwright
+      dockerfile: Dockerfile
+    container_name: acelerator-playwright
+    profiles:
+      - testing
+    volumes:
+      - ./playwright/tests:/app/tests:ro
+      - playwright_results:/app/test-results
+    networks:
+      - acelerator
+    environment:
+      BASE_URL: ${PLAYWRIGHT_BASE_URL:-http://frontend}
+      VICTORIA_LOGS_URL: http://victoria-logs:9428
+      CI: "true"
+
+  # ─── App services go here ────────────────────────────────────────────────────
+  # Add backend and frontend blocks when an app is ready.
+  # See CLAUDE.md → "Adding a New Application Service" for the exact template.
+
+volumes:
+  postgres_data:
+  redis_data:
+  victoriametrics_data:
+  victoria_logs_data:
+  playwright_results:
+
+networks:
+  acelerator:
+    driver: bridge

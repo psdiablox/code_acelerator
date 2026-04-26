@@ -1,0 +1,65 @@
+# ─── Sources ──────────────────────────────────────────────────────────────────
+
+[sources.docker_logs]
+type = "docker_logs"
+docker_host = "unix:///var/run/docker.sock"
+exclude_containers = ["acelerator-vector"]
+
+# ─── Transforms ───────────────────────────────────────────────────────────────
+
+[transforms.enrich_logs]
+type = "remap"
+inputs = ["docker_logs"]
+source = '''
+# Strip "acelerator-" prefix so service labels are clean (e.g. "backend" not "acelerator-backend")
+.service = replace(string(.container_name) ?? "unknown", "acelerator-", "")
+
+# If the log message is JSON (e.g. pino, structured loggers), merge fields into the event.
+# This makes fields like "msg", "level", "req.method" queryable in VictoriaLogs.
+if is_string(.message) {
+  parsed, err = parse_json(.message)
+  if err == null && is_object(parsed) {
+    ., _merge_err = merge(., parsed)
+  }
+}
+
+# Pino uses numeric levels: 10=trace 20=debug 30=info 40=warn 50=error 60=fatal
+# Normalize to string so queries like level:error work consistently.
+if exists(.level) && is_integer(.level) {
+  lvl = int(.level) ?? 30
+  if lvl >= 60 { .level = "fatal" }
+  else if lvl >= 50 { .level = "error" }
+  else if lvl >= 40 { .level = "warn" }
+  else if lvl >= 30 { .level = "info" }
+  else if lvl >= 20 { .level = "debug" }
+  else { .level = "trace" }
+}
+
+# For services without structured logs, infer level from message text
+if !exists(.level) || .level == "" {
+  msg = downcase(string(.message) ?? "")
+  if contains(msg, "error") || contains(msg, "exception") || contains(msg, "fatal") {
+    .level = "error"
+  } else if contains(msg, "warn") {
+    .level = "warn"
+  } else {
+    .level = "info"
+  }
+}
+'''
+
+# ─── Sinks ────────────────────────────────────────────────────────────────────
+
+# Ship to VictoriaLogs via Loki-compatible push API.
+# IMPORTANT: endpoint must end with "/insert" — Vector appends "/loki/api/v1/push"
+# making the full path "/insert/loki/api/v1/push" which is what VictoriaLogs expects.
+# The path "/loki/api/v1/push" (without /insert) returns 400.
+[sinks.victoria_logs]
+type = "loki"
+inputs = ["enrich_logs"]
+endpoint = "http://victoria-logs:9428/insert"
+labels.service = "{{ service }}"
+labels.level = "{{ level }}"
+labels.stream = "{{ stream }}"
+encoding.codec = "json"
+healthcheck.enabled = false
